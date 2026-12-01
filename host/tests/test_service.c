@@ -371,7 +371,21 @@ static void test_upload(void)
         tx(CMD_DIRECT_WRITE_START, z, 4);
         CHECK(LAST(0xFF, 0x70));
     }
+    /* A START body of 1-3 bytes is malformed and refused. */
+    for (uint16_t n = 1u; n <= 3u; n++) {
+        const uint8_t z[3] = { 0, 0, 0 };
+        tx(CMD_DIRECT_WRITE_START, z, n);
+        CHECK(LAST(0xFF, 0x70));
+    }
     g_busy_level = PRESET_IDLE;
+    /* A short frame is refused at END, whatever the colour scheme (not recorded on the bus). */
+    tx(CMD_DIRECT_WRITE_START, NULL, 0);
+    CHECK(LAST(0x00, 0x70));
+    memset(chunk, 0x55, sizeof chunk);
+    tx(CMD_DIRECT_WRITE_DATA, chunk, 16u);
+    CHECK(LAST(0x00, 0x71));
+    tx(CMD_DIRECT_WRITE_END, NULL, 0);
+    CHECK(LAST(0xFF, 0x72));
     g_bus = fopen(getenv("BUS_LOG") ? getenv("BUS_LOG") : "/dev/null", "w");
     tx(CMD_DIRECT_WRITE_START, NULL, 0);
     CHECK(LAST(0x00, 0x70));
