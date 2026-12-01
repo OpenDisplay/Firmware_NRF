@@ -148,9 +148,10 @@ static void handle_direct_write_start(const uint8_t *body, uint16_t len)
         return;
     }
     /* A START body of 4+ bytes announces a zlib stream. There is no inflater on this target
-     * (no RAM for the window); the config must not advertise compression. */
+     * (no RAM for the window); the config must not advertise compression. 1-3 bytes is malformed.
+     * Either way the START is refused. */
     (void)body;
-    if (len >= 4u ||
+    if (len > 0u ||
         od_color_direct_geometry(d->color_scheme, d->pixel_width, d->pixel_height, &g) !=
             OD_COLOR_OK ||
         g.total_bytes == 0u) {
@@ -201,7 +202,7 @@ static void handle_direct_write_end(const uint8_t *body, uint16_t len)
     if (!s_x.active || ble_epd_refresh_busy()) {
         return;   /* no transfer: nothing to end (3.0: silent) */
     }
-    if (s_x.layout == OD_COLOR_LAYOUT_CONTROLLER_PLANES && s_x.written != s_x.expected) {
+    if (s_x.written != s_x.expected) {   /* a short frame is refused for every scheme */
         xfer_abort();
         reply2(RESP_NACK, RESP_DIRECT_WRITE_END_ACK);
         return;

@@ -85,8 +85,9 @@ BLE_ADVERTISING_DEF(m_advertising);                                             
 static ble_dfu_t                         m_dfus;                                        /**< Structure used to identify the DFU service. */
 #endif
 static uint16_t                          m_conn_handle = BLE_CONN_HANDLE_INVALID;       /**< Handle of the current connection. */
-static ble_uuid_t                        m_adv_uuids[] = {{BLE_UUID_EPD_SVC, \
-                                                           BLE_UUID_TYPE_VENDOR_BEGIN}};         /**< Universally unique service identifier. */
+/* Scan response service UUID in its 16-bit form (03 03 46 24). The service's 128-bit UUID is the
+ * Bluetooth base UUID with 0x2446, so both forms name the same service. */
+static ble_uuid_t                        m_adv_uuids[] = {{BLE_UUID_EPD_SVC, BLE_UUID_TYPE_BLE}};
 #define MSD_PAYLOAD_SIZE 16
 static uint8_t                           msd_payload[MSD_PAYLOAD_SIZE];
 static uint8_t                           mloopcounter = 0;
