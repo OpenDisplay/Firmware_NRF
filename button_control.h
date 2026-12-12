@@ -22,7 +22,8 @@ typedef struct {
 
 void button_init(void);
 
-void process_button_events(void);
+/* Returns true when the advertised button bytes change. */
+bool process_button_events(void);
 
 /* Before System OFF: every configured button becomes a wake source at its pressed level. */
 void button_sleep_arm(void);
