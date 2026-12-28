@@ -1,3 +1,4 @@
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 #include "ble.h"
@@ -734,7 +735,18 @@ static void idle_state_handle(void) {
     if (od_nrf_now_ms() >= 1800000u) {
         od_nrf_bootguard_served();
     }
-    process_button_events();
+    if (process_button_events() && od_nrf_display_drivable()) {
+        /* Button state changes only the dynamic bytes. Keep the cached telemetry. */
+        memcpy(msd_payload + offsetof(struct MsdAdvertisement, dynamic), dynamicreturndata,
+               sizeof(dynamicreturndata));
+#if defined(S112)
+        advertising_restart_with_updated_msd();
+#else
+        if (!is_ble_active()) {
+            advertising_restart_with_updated_msd();
+        }
+#endif
+    }
 #if OD_CAP_NFC
     if (od_nrf_nfc_process()) {   /* an NFC field came or went: advertise it */
         updatemsdata();

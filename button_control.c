@@ -1,10 +1,10 @@
 #include "button_control.h"
+#include "app_util_platform.h"
 #include "EPD_driver.h"  // For digitalRead, pinMode macros
 #include "constants.h"
-#include "main.h"        // For timestamp(), updatemsdata(), is_ble_active(), advertising_restart_with_updated_msd()
+#include "main.h"        // For timestamp()
 #include "nrf_drv_gpiote.h"
 #include "nrf_gpio.h"
-#include "nrf_log.h"
 #include "structs.h"
 
 extern struct GlobalConfig globalConfig;
@@ -12,10 +12,28 @@ extern uint8_t dynamicreturndata[11];  // Defined in main.c
 
 static ButtonState buttonStates[MAX_BUTTONS] = {0};
 static uint8_t buttonStateCount = 0;
-static volatile bool buttonEventPending = false;
 static volatile uint8_t lastChangedButtonIndex = BUTTON_INVALID_INDEX;
+static uint32_t releasedAt[sizeof(dynamicreturndata)];
+static uint8_t releasedValues[sizeof(dynamicreturndata)];
+static uint16_t releasedSlots;
+
+/* How long a released count stays in the advertisement, so that a host which hears only some of
+ * the one-second advertisements still gets it. Then it is cleared: after System OFF the count
+ * starts at 1 again, and that has to differ from what the host heard last. */
+#define BUTTON_RELEASE_ADVERTISE_SEC 30
 
 static void handle_button_isr(uint8_t buttonIndex);
+
+static void record_advertised_button(uint8_t slot, uint8_t data, uint32_t now) {
+    dynamicreturndata[slot] = data;
+    if (data & (1u << BUTTON_STATE_SHIFT)) {
+        releasedSlots &= ~(1u << slot);
+    } else {
+        releasedAt[slot] = now;
+        releasedValues[slot] = data;
+        releasedSlots |= 1u << slot;
+    }
+}
 
 static void gpiote_event_handler(nrf_drv_gpiote_pin_t pin, nrf_gpiote_polarity_t action) {
     for (uint8_t i = 0; i < buttonStateCount; i++) {
@@ -36,18 +54,15 @@ static void handle_button_isr(uint8_t buttonIndex) {
     bool pressed = btn->inverted ? !pinState : pinState;
     uint8_t newState = pressed ? 1 : 0;
     
-    if (newState != btn->current_state) {
-        btn->current_state = newState;
-        lastChangedButtonIndex = buttonIndex;
-        
-        if (pressed) {
-            if (btn->press_count < BUTTON_MAX_PRESS_COUNT) {
-                btn->press_count++;
-            }
-        }
-        
-        buttonEventPending = true;
+    if (newState == btn->current_state) {
+        return;
     }
+
+    if (pressed) {
+        btn->press_count = btn->press_count % BUTTON_MAX_PRESS_COUNT + 1;
+    }
+    btn->current_state = newState;
+    lastChangedButtonIndex = buttonIndex;
 }
 
 void button_init(void) {
@@ -61,12 +76,13 @@ void button_init(void) {
     const uint32_t woke = NRF_P0->LATCH;   /* pins whose SENSE hit, e.g. the System OFF wake */
     NRF_P0->LATCH = woke;                   /* write 1 to clear */
     buttonStateCount = 0;
+    releasedSlots = 0;
+    lastChangedButtonIndex = BUTTON_INVALID_INDEX;
     
     for (uint8_t i = 0; i < MAX_BUTTONS; i++) {
         buttonStates[i].initialized = false;
         buttonStates[i].button_id = 0;
         buttonStates[i].press_count = 0;
-        buttonStates[i].last_press_time = 0;
         buttonStates[i].current_state = 0;
         buttonStates[i].byte_index = BUTTON_INVALID_INDEX;
         buttonStates[i].pin = GPIO_PIN_UNUSED;
@@ -118,7 +134,6 @@ void button_init(void) {
             btn->pin = pin;
             btn->instance_index = instanceIdx;
             btn->press_count = 0;
-            btn->last_press_time = 0;
             btn->pin_offset = pinIdx;
             btn->inverted = (input->invert & (1 << pinIdx)) != 0;
             
@@ -167,82 +182,48 @@ void button_init(void) {
              * host sees which button woke the tag. */
             if (btn->current_state == 1u || (woke & (1uL << pin)) != 0u) {
                 btn->press_count = 1;
-                btn->last_press_time = timestamp();
-                dynamicreturndata[btn->byte_index] =
-                    (uint8_t)((btn->button_id & BUTTON_ID_MASK) |
-                              ((btn->press_count & PRESS_COUNT_MASK) << PRESS_COUNT_SHIFT) |
-                              ((btn->current_state & BUTTON_STATE_MASK) << BUTTON_STATE_SHIFT));
+                uint8_t data = btn->button_id | (1u << PRESS_COUNT_SHIFT) |
+                               (btn->current_state << BUTTON_STATE_SHIFT);
+                record_advertised_button(btn->byte_index, data, timestamp());
             }
         }
     }
 }
 
-void process_button_events(void) {
-    if (!buttonEventPending) {
-        return;
+bool process_button_events(void) {
+    if (lastChangedButtonIndex == BUTTON_INVALID_INDEX && !releasedSlots) {
+        return false;
     }
-    
-    buttonEventPending = false;
-    
-    uint32_t currentTime = timestamp();  // Current time in seconds
-    uint8_t changedButtonIndex = lastChangedButtonIndex;
-    lastChangedButtonIndex = BUTTON_INVALID_INDEX;
-    
-    if (changedButtonIndex >= MAX_BUTTONS || !buttonStates[changedButtonIndex].initialized) {
-        return;
+
+    uint32_t now = timestamp();
+    bool changed = false;
+    if (lastChangedButtonIndex != BUTTON_INVALID_INDEX) {
+        /* A tap can finish before the main loop runs. Take a consistent snapshot of
+         * the ISR's final level and count, including any press that already ended. */
+        uint8_t slot, buttonData;
+        CRITICAL_REGION_ENTER();
+        ButtonState* btn = &buttonStates[lastChangedButtonIndex];
+        lastChangedButtonIndex = BUTTON_INVALID_INDEX;
+        slot = btn->byte_index;
+        buttonData = btn->button_id | (btn->press_count << PRESS_COUNT_SHIFT) |
+                     (btn->current_state << BUTTON_STATE_SHIFT);
+        CRITICAL_REGION_EXIT();
+
+        record_advertised_button(slot, buttonData, now);
+        changed = true;
     }
-    
-    ButtonState* btn = &buttonStates[changedButtonIndex];
-    
-    if (btn->current_state == 1) {  // Button is pressed
-        bool resetCount = false;
-        
-        if (btn->last_press_time == 0 || (currentTime - btn->last_press_time) > BUTTON_PRESS_TIMEOUT_SEC) {
-            resetCount = true;
-        }
-        
-        if (btn->last_press_time > 0) {
-            for (uint8_t j = 0; j < buttonStateCount; j++) {
-                if (j != changedButtonIndex && buttonStates[j].initialized &&
-                    buttonStates[j].last_press_time > 0 &&
-                    buttonStates[j].last_press_time > btn->last_press_time &&
-                    (currentTime - buttonStates[j].last_press_time) < BUTTON_PRESS_TIMEOUT_SEC) {
-                    resetCount = true;
-                    break;
-                }
+    for (uint8_t slot = 0; releasedSlots >> slot; slot++) {
+        uint16_t bit = 1u << slot;
+        if ((releasedSlots & bit) && (now - releasedAt[slot]) >= BUTTON_RELEASE_ADVERTISE_SEC) {
+            /* Keep the button ID. A count decrease on a released slot is not a tap. */
+            if (dynamicreturndata[slot] == releasedValues[slot]) {
+                dynamicreturndata[slot] &= BUTTON_ID_MASK;
+                changed = true;
             }
+            releasedSlots &= ~bit;
         }
-        
-        if (resetCount) {
-            for (uint8_t j = 0; j < buttonStateCount; j++) {
-                if (buttonStates[j].initialized) {
-                    buttonStates[j].press_count = 0;
-                }
-            }
-            btn->press_count = 1;
-        }
-        
-        btn->last_press_time = currentTime;
     }
-    
-    bool pinState = digitalRead(btn->pin);
-    bool logicalPressed = btn->inverted ? !pinState : pinState;
-    uint8_t logicalState = logicalPressed ? 1 : 0;
-    btn->current_state = logicalState;
-    
-    uint8_t buttonData = (btn->button_id & BUTTON_ID_MASK) |                              // Bits 0-2: button_id
-                         ((btn->press_count & PRESS_COUNT_MASK) << PRESS_COUNT_SHIFT) |   // Bits 3-6: press_count (0-15)
-                         ((btn->current_state & BUTTON_STATE_MASK) << BUTTON_STATE_SHIFT); // Bit 7: current_state
-    
-    if (btn->byte_index < 11) {
-        dynamicreturndata[btn->byte_index] = buttonData;
-    }
-    
-    updatemsdata();
-    
-    if (!is_ble_active()) {
-        advertising_restart_with_updated_msd();
-    }
+    return changed;
 }
 
 void button_sleep_arm(void) {
