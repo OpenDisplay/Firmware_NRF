@@ -19,8 +19,8 @@
 #define EPD_WRITE_CFG_PLANE2_CONTINUE 0xF0
 
 #define BUTTON_PIN_SETTLE_MS 10
-#define BUTTON_PRESS_TIMEOUT_SEC 5
-#define BUTTON_MAX_PRESS_COUNT 15
+/* Not 15: some boards count on from 15 to 0, so a host may take a cleared 15 for a press. */
+#define BUTTON_MAX_PRESS_COUNT 14
 #define BUTTON_ID_MASK 0x07
 #define BUTTON_ID_SHIFT 0
 #define PRESS_COUNT_MASK 0x0F

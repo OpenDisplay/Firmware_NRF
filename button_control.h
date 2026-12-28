@@ -6,8 +6,7 @@
 
 typedef struct {
     uint8_t button_id;          // Button ID (0-7, from instance_number + pin offset)
-    uint8_t press_count;         // Press count (0-15)
-    volatile uint32_t last_press_time;    // Timestamp of last press (seconds, updated in ISR)
+    uint8_t press_count;         // Presses since start-up: 0, then 1-14 over and over
     volatile uint8_t current_state;       // Current button state (0=released, 1=pressed, updated in ISR)
     uint8_t byte_index;          // Byte index in dynamicreturndata
     uint8_t pin;                 // GPIO pin number

@@ -13,14 +13,14 @@ extern uint8_t dynamicreturndata[11];  // Defined in main.c
 static ButtonState buttonStates[MAX_BUTTONS] = {0};
 static uint8_t buttonStateCount = 0;
 static volatile uint8_t lastChangedButtonIndex = BUTTON_INVALID_INDEX;
-static bool pendingPress;
 static uint32_t releasedAt[sizeof(dynamicreturndata)];
 static uint8_t releasedValues[sizeof(dynamicreturndata)];
 static uint16_t releasedSlots;
 
-/* The released count needs time to go out at the normal one-second advertising interval.
- * Retire it before the next press group so even a short tap with count 1 changes the payload. */
-#define BUTTON_RELEASE_ADVERTISE_SEC 3
+/* How long a released count stays in the advertisement, so that a host which hears only some of
+ * the one-second advertisements still gets it. Then it is cleared: after System OFF the count
+ * starts at 1 again, and that has to differ from what the host heard last. */
+#define BUTTON_RELEASE_ADVERTISE_SEC 30
 
 static void handle_button_isr(uint8_t buttonIndex);
 
@@ -58,34 +58,11 @@ static void handle_button_isr(uint8_t buttonIndex) {
         return;
     }
 
-    if (lastChangedButtonIndex != buttonIndex) {
-        pendingPress = false;
-    }
     if (pressed) {
-        if (btn->press_count < BUTTON_MAX_PRESS_COUNT) {
-            btn->press_count++;
-        }
-        pendingPress = true;
+        btn->press_count = btn->press_count % BUTTON_MAX_PRESS_COUNT + 1;
     }
     btn->current_state = newState;
     lastChangedButtonIndex = buttonIndex;
-}
-
-static void record_press_time(ButtonState* btn, uint32_t now) {
-    bool resetCount = btn->last_press_time == 0 ||
-                      (now - btn->last_press_time) > BUTTON_PRESS_TIMEOUT_SEC;
-    for (uint8_t i = 0; !resetCount && i < buttonStateCount; i++) {
-        uint32_t otherPress = buttonStates[i].last_press_time;
-        resetCount = otherPress > btn->last_press_time &&
-                     (now - otherPress) < BUTTON_PRESS_TIMEOUT_SEC;
-    }
-    if (resetCount) {
-        for (uint8_t i = 0; i < buttonStateCount; i++) {
-            buttonStates[i].press_count = 0;
-        }
-        btn->press_count = 1;
-    }
-    btn->last_press_time = now;
 }
 
 void button_init(void) {
@@ -106,7 +83,6 @@ void button_init(void) {
         buttonStates[i].initialized = false;
         buttonStates[i].button_id = 0;
         buttonStates[i].press_count = 0;
-        buttonStates[i].last_press_time = 0;
         buttonStates[i].current_state = 0;
         buttonStates[i].byte_index = BUTTON_INVALID_INDEX;
         buttonStates[i].pin = GPIO_PIN_UNUSED;
@@ -158,7 +134,6 @@ void button_init(void) {
             btn->pin = pin;
             btn->instance_index = instanceIdx;
             btn->press_count = 0;
-            btn->last_press_time = 0;
             btn->pin_offset = pinIdx;
             btn->inverted = (input->invert & (1 << pinIdx)) != 0;
             
@@ -207,10 +182,9 @@ void button_init(void) {
              * host sees which button woke the tag. */
             if (btn->current_state == 1u || (woke & (1uL << pin)) != 0u) {
                 btn->press_count = 1;
-                btn->last_press_time = timestamp();
                 uint8_t data = btn->button_id | (1u << PRESS_COUNT_SHIFT) |
                                (btn->current_state << BUTTON_STATE_SHIFT);
-                record_advertised_button(btn->byte_index, data, btn->last_press_time);
+                record_advertised_button(btn->byte_index, data, timestamp());
             }
         }
     }
@@ -230,9 +204,6 @@ bool process_button_events(void) {
         CRITICAL_REGION_ENTER();
         ButtonState* btn = &buttonStates[lastChangedButtonIndex];
         lastChangedButtonIndex = BUTTON_INVALID_INDEX;
-        if (pendingPress) {
-            record_press_time(btn, now);
-        }
         slot = btn->byte_index;
         buttonData = btn->button_id | (btn->press_count << PRESS_COUNT_SHIFT) |
                      (btn->current_state << BUTTON_STATE_SHIFT);
